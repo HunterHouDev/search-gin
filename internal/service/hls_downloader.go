@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bufio"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -21,6 +22,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"golang.org/x/sync/singleflight"
 
 	"search-gin/internal/model"
 	"search-gin/internal/sse"
@@ -68,6 +71,13 @@ const (
 	hlsNetworkMaxBackoff = 8 * time.Second
 	// hlsGateCooldown 并发减半后的冷却期：期间不再触发限流才逐级恢复并发
 	hlsGateCooldown = 30 * time.Second
+	// hlsConnPoolTotal / hlsConnPoolPerHost 连接池容量。
+	// hlsHTTPClient 是全局共享的：最坏情况有 maxDownloadParallel 个下载任务
+	// 同时在跑，每个任务最多 hlsMaxConcurrency 个在途分片请求，
+	// 因此按两者乘积定容。旧值按默认单任务并发 4 写死（总 16 / 每 host 8），
+	// 高并行任务下池子远小于实际并发，导致反复 TCP/TLS 握手、下载明显变慢。
+	hlsConnPoolTotal   = maxDownloadParallel * hlsMaxConcurrency
+	hlsConnPoolPerHost = maxDownloadParallel * hlsMaxConcurrency
 	// hlsProgressInterval 进度回写最小间隔，避免分片很小时高频加锁 + SSE 广播
 	hlsProgressInterval = 300 * time.Millisecond
 	// hlsBrowserUA 使用浏览器 UA：部分 CDN 会对陌生 UA 限速或降级
@@ -88,8 +98,8 @@ var hlsHTTPClient = &http.Client{
 			Timeout:   10 * time.Second,
 			KeepAlive: 30 * time.Second,
 		}).DialContext,
-		MaxIdleConns:        hlsDownloadConcurrency * 4,
-		MaxIdleConnsPerHost: hlsDownloadConcurrency * 2,
+		MaxIdleConns:        hlsConnPoolTotal,
+		MaxIdleConnsPerHost: hlsConnPoolPerHost,
 		// 空闲连接保持时间刻意短：源站 / 中间设备常单方面关闭空闲连接，
 		// 客户端复用这种「已死」连接时就会报连接被重置（wsarecv / ECONNRESET）
 		IdleConnTimeout:       20 * time.Second,
@@ -489,11 +499,15 @@ func hlsThrottled(err error) bool {
 	return false
 }
 
-// hlsNetworkError 传输层错误：连接被重置（RST）、读取中途断开、握手/读写超时等。
+// hlsNetworkError 传输层错误：连接被重置（RST）、读取中途意外断开、握手/读写超时等。
 //
 // 典型成因是 Keep-Alive 连接被源站或中间设备单方面关闭后又被复用
 // （Windows 上表现为 wsarecv: An existing connection was forcibly closed），
 // 也可能是对端主动断流。这类错误换新连接重试往往成功，退避比普通错误长。
+//
+// 注意：io.EOF 不再算网络错误——正常读完响应体时 net/http 会返回它，
+// 当「网络抖动」触发 6 次长退避 + 降并发属于误判；只有 ErrUnexpectedEOF
+// （读到一半突然断流）才代表传输被截断。
 //
 // 是否代表限流要分情况：偶发一次抖动不是；但同一源站对后续请求持续 RST、
 // 换新连接也无效时，就是隐式限流（不回 429 而是直接断连接），此时放慢才有效
@@ -503,7 +517,6 @@ func hlsNetworkError(err error) bool {
 		return false
 	}
 	if errors.Is(err, io.ErrUnexpectedEOF) ||
-		errors.Is(err, io.EOF) ||
 		errors.Is(err, syscall.ECONNRESET) ||
 		errors.Is(err, syscall.ECONNABORTED) ||
 		errors.Is(err, syscall.EPIPE) ||
@@ -856,21 +869,37 @@ func downloadHlsSegment(ctx context.Context, pl *hlsPlaylist, seg hlsSegmentItem
 	return plain, nil
 }
 
+// hlsKeyFlight 合并同一任务内「同一密钥」的并发首次拉取。
+// key 缓存本身是 sync.Map，但 Load→fetch→Store 不是原子的：N 个分片 worker
+// 冷启动时会同时发现缓存未命中并把同一密钥拉 N 次。singleflight 让它们共用一次结果。
+var hlsKeyFlight singleflight.Group
+
 func hlsKeyBytes(ctx context.Context, keyURL string, referer string, cache *sync.Map) ([]byte, error) {
 	if v, ok := cache.Load(keyURL); ok {
 		return v.([]byte), nil
 	}
-	// 走 fetchHlsSegment 而非 fetchHlsBytes：密钥只拉一次却没有重试，
-	// 一次连接重置就会让整个任务失败，代价太大
-	data, err := fetchHlsSegment(ctx, keyURL, nil, referer)
+	// 用 cache 指针区分任务：不同任务的同名密钥 URL（签名可能不同）互不合并
+	flightKey := fmt.Sprintf("%p|%s", cache, keyURL)
+	v, err, _ := hlsKeyFlight.Do(flightKey, func() (any, error) {
+		if v, ok := cache.Load(keyURL); ok {
+			return v.([]byte), nil
+		}
+		// 走 fetchHlsSegment 而非 fetchHlsBytes：密钥只拉一次却没有重试，
+		// 一次连接重置就会让整个任务失败，代价太大
+		data, err := fetchHlsSegment(ctx, keyURL, nil, referer)
+		if err != nil {
+			return nil, fmt.Errorf("获取解密密钥失败: %w", err)
+		}
+		if len(data) != 16 {
+			return nil, fmt.Errorf("解密密钥长度非法(%d)", len(data))
+		}
+		cache.Store(keyURL, data)
+		return data, nil
+	})
 	if err != nil {
-		return nil, fmt.Errorf("获取解密密钥失败: %w", err)
+		return nil, err
 	}
-	if len(data) != 16 {
-		return nil, fmt.Errorf("解密密钥长度非法(%d)", len(data))
-	}
-	cache.Store(keyURL, data)
-	return data, nil
+	return v.([]byte), nil
 }
 
 func pkcs7Unpad(b []byte) ([]byte, error) {
@@ -1189,6 +1218,10 @@ func runHlsDownload(ctx context.Context, taskID string, pl *hlsPlaylist, out *os
 	if total == 0 {
 		return outcome, nil
 	}
+	// 分片通常只有几百 KB～几 MB，逐片直接 Write 会产生上千次小 syscall。
+	// 用一个 256KB 的缓冲聚合写入：只在写盘协程内使用，无需加锁；
+	// 每次成功/失败路径都 Flush，保证 .part 文件内容与 outcome.writtenBytes 一致。
+	bufOut := bufio.NewWriterSize(out, 256<<10)
 	// 续传起点越界（播放列表比上次短）时退回整段重下
 	if startIdx < 0 || startIdx > total {
 		startIdx, startBytes = 0, 0
@@ -1227,6 +1260,15 @@ func runHlsDownload(ctx context.Context, taskID string, pl *hlsPlaylist, out *os
 
 	writeErr := make(chan error, 1)
 	go func() {
+		// 任何退出路径都先冲刷缓冲：否则取消/失败时 .part 尾部会缺一段字节，
+		// 断点续传只校验文件大小（见 hlsResumeOffset）就可能从错误偏移续写。
+		var flushOnce sync.Once
+		flushBuffered := func() error {
+			var flushErr error
+			flushOnce.Do(func() { flushErr = bufOut.Flush() })
+			return flushErr
+		}
+		defer func() { _ = flushBuffered() }()
 		// 注意：此处不能直接用 utils.RecoverPanic——panic 后必须把错误回传给主
 		// 协程，否则主协程会永久阻塞在写盘结果上。
 		defer func() {
@@ -1251,8 +1293,11 @@ func runHlsDownload(ctx context.Context, taskID string, pl *hlsPlaylist, out *os
 			writtenInitKey = hlsInitKey(pl.segments[startIdx-1])
 		}
 		allowSkip := hlsSkipAllowance(total)
-		// 失败收尾：回写进度后通知主协程（有可能错误本身来自 ctx 取消）
+		// 失败收尾：把已缓冲字节刷盘、回写进度后通知主协程（错误本身可能来自 ctx 取消）
 		fail := func(err error) {
+			if flushErr := flushBuffered(); flushErr != nil {
+				utils.ErrorFormat("HLS 分片缓冲刷盘失败: %v", flushErr)
+			}
 			outcome.written = written - startIdx
 			stopDispatch()
 			writeErr <- err
@@ -1264,6 +1309,7 @@ func runHlsDownload(ctx context.Context, taskID string, pl *hlsPlaylist, out *os
 			}
 			if !results[i].done {
 				mu.Unlock()
+				_ = flushBuffered()
 				writeErr <- errHlsCanceled
 				return
 			}
@@ -1291,7 +1337,7 @@ func runHlsDownload(ctx context.Context, taskID string, pl *hlsPlaylist, out *os
 					fail(initErr)
 					return
 				}
-				if _, err := out.Write(initData); err != nil {
+				if _, err := bufOut.Write(initData); err != nil {
 					fail(err)
 					return
 				}
@@ -1299,7 +1345,7 @@ func runHlsDownload(ctx context.Context, taskID string, pl *hlsPlaylist, out *os
 				writtenInitKey = initKey
 			}
 			if len(data) > 0 {
-				if _, err := out.Write(data); err != nil {
+				if _, err := bufOut.Write(data); err != nil {
 					fail(err)
 					return
 				}
@@ -1316,6 +1362,10 @@ func runHlsDownload(ctx context.Context, taskID string, pl *hlsPlaylist, out *os
 			}
 		}
 		outcome.written = written - startIdx
+		if flushErr := flushBuffered(); flushErr != nil {
+			writeErr <- fmt.Errorf("分片缓冲刷盘失败: %w", flushErr)
+			return
+		}
 		writeErr <- nil
 	}()
 

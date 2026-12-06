@@ -455,6 +455,29 @@ func TestMaybeAutoRetryHls_RunsWhileTranscodeBusy(t *testing.T) {
 	assert.Equal(t, 1, hlsAutoRetryCount(task.ID))
 }
 
+// 多个失败任务：最早那个额度用尽时，其它仍有额度的任务也必须被自动重跑。
+func TestMaybeAutoRetryHls_RetriesAllEligible(t *testing.T) {
+	now := time.Now()
+	old := newFailedHlsTask(hlsTestID("hls-old-"), now.Add(-2*time.Minute))
+	late := newFailedHlsTask(hlsTestID("hls-late-"), now.Add(-time.Minute))
+	replaceTransferTasks(t, map[string]model.TransferTaskModel{
+		old.ID:  old,
+		late.ID: late,
+	})
+	hlsAutoRetry.Store(old.ID, hlsAutoRetryMax) // 最早的重跑额度已耗尽
+	ResetHlsAutoRetry(late.ID)
+
+	maybeAutoRetryHls()
+
+	TransferTaskMutex.RLock()
+	oldStatus := TransferTask[old.ID].Status
+	lateStatus := TransferTask[late.ID].Status
+	TransferTaskMutex.RUnlock()
+	assert.Equal(t, model.StatusFailed, oldStatus, "额度用尽的任务应保持失败")
+	assert.Equal(t, model.StatusPending, lateStatus, "仍有额度的失败任务应被重跑")
+	assert.Equal(t, 1, hlsAutoRetryCount(late.ID))
+}
+
 // 重跑次数到上限后停手：源站持续失败时不能无限循环
 func TestMaybeAutoRetryHls_StopsAfterMax(t *testing.T) {
 	now := time.Now()

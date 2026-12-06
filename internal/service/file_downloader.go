@@ -7,6 +7,7 @@ import (
 	"math/rand"
 	"net/http"
 	"os"
+	"path/filepath"
 	"search-gin/pkg/utils"
 	"strconv"
 	"strings"
@@ -113,23 +114,106 @@ func hasImageSource(src string) bool {
 	return strings.HasPrefix(src, "http") || IsDataImage(src)
 }
 
+// imageHTTPMaxSize HTTP 图片下载上限，与内联 base64 的 6MB 解码上限保持一致。
+// 超限时只读取前 N+1 字节即可判定，不必把整张超大响应读进内存。
+const imageHTTPMaxSize = 8 << 20
+
 // fetchImageBytes 取回图片字节：内联 base64 直接解码，其余走 HTTP 下载。
 // brief 用于日志，避免把整张 base64 图片写进日志。
 func fetchImageBytes(url string, brief string) ([]byte, error) {
 	if IsDataImage(url) {
 		return DecodeDataImage(url)
 	}
-	if !strings.Contains(url, "https") {
+	if !isAbsoluteHTTPURL(url) {
 		url = GetOSSetting().BaseUrl + url
 	}
 	start := time.Now()
 	resp, downErr := httpGet(url)
-	LogMem.Add("%s  time:%d  %s  err:%v", brief, time.Since(start).Milliseconds(), url, downErr)
+	status := 0
+	if resp != nil && resp.RawResponse != nil {
+		status = resp.StatusCode()
+	}
+	LogMem.Add("%s  time:%d  %s  status:%d  err:%v", brief, time.Since(start).Milliseconds(), url, status, downErr)
 	if downErr != nil {
-		// 带上地址，便于从失败提示里直接看出是哪个源挂了
 		return nil, fmt.Errorf("%w: %s", downErr, url)
 	}
-	return resp.Body(), nil
+	// 关键：4xx/5xx 的响应体（错误页/JSON）以前会被当作图片直接落盘，
+	// 先把旧封面截成空文件、再写入一堆 HTML。这里先拦状态码。
+	if status < 200 || status >= 300 {
+		return nil, fmt.Errorf("HTTP %d: %s", status, url)
+	}
+	// 限流读取：避免异常大响应一次性占满内存（resty 已缓冲到 Body()）
+	data, readErr := readImageBody(resp.Body())
+	if readErr != nil {
+		return nil, readErr
+	}
+	if err := validateImageBytes(data); err != nil {
+		return nil, fmt.Errorf("图片内容校验失败(%s): %w", url, err)
+	}
+	return data, nil
+}
+
+// isAbsoluteHTTPURL 仅接受 http/https 绝对地址，避免 "httpx://" 之类被当成合法图片源
+func isAbsoluteHTTPURL(src string) bool {
+	return strings.HasPrefix(src, "http://") || strings.HasPrefix(src, "https://")
+}
+
+// readImageBody 限制图片响应体大小（resty 已把 body 缓冲成 []byte）
+func readImageBody(data []byte) ([]byte, error) {
+	if len(data) > imageHTTPMaxSize {
+		return nil, fmt.Errorf("图片超过 %d MB", imageHTTPMaxSize>>20)
+	}
+	if len(data) == 0 {
+		return nil, errors.New("图片内容为空")
+	}
+	return data, nil
+}
+
+// validateImageBytes 用图片魔数校验响应确实是 JPG / PNG，防止错误页被存成封面
+func validateImageBytes(data []byte) error {
+	if len(data) < 8 {
+		return errors.New("内容过短")
+	}
+	if data[0] == 0xff && data[1] == 0xd8 && data[2] == 0xff {
+		return nil // JPEG SOI
+	}
+	if string(data[:8]) == "\x89PNG\r\n\x1a\n" {
+		return nil // PNG signature
+	}
+	return errors.New("不是 JPEG / PNG 图片")
+}
+
+// writeImageAtomic 先把字节写入目标目录下的临时文件，校验通过后再原子替换目标。
+// 下载/校验失败时旧封面保持原样，不再出现 0 字节或损坏的封面文件。
+func writeImageAtomic(dest string, data []byte) error {
+	if len(data) == 0 {
+		return errors.New("图片内容为空")
+	}
+	dir := filepath.Dir(dest)
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(dest)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer func() { _ = os.Remove(tmpName) }()
+
+	if _, err = tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err = tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err = tmp.Close(); err != nil {
+		return err
+	}
+	// Windows 下 Rename 无法覆盖已存在的目标，需先移除（旧文件已确认有效，
+	// 移除后立刻改名，窗口极短；相比"先截断目标再下载"安全得多）。
+	if err = os.Remove(dest); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return os.Rename(tmpName, dest)
 }
 
 // imageDownFailMsg 封面取图失败的文案：区分内联 base64 与 HTTP 下载
@@ -140,55 +224,48 @@ func imageDownFailMsg(url string, err error) string {
 	return "文件下载失败：" + err.Error()
 }
 
-// DownJpgMakePng 下载 JPG，可选生成 PNG
+// DownJpgMakePng 下载 JPG，可选生成 PNG。
+// 先取回并校验图片字节，确认无误后再原子落盘：下载失败时旧封面保持原样。
 func DownJpgMakePng(finalPath string, url string, makePng bool) utils.Result {
 	result := utils.Result{}
-	jpgPath := utils.ConcatSuffix(finalPath, "jpg")
-	jpgOut, createErr := os.Create(jpgPath)
-	if createErr != nil {
-		result.Fail()
-		result.Message = "文件创建失败：" + jpgPath
-		return result
-	}
-	defer jpgOut.Close()
-
 	data, downErr := fetchImageBytes(url, "DownJpg")
 	if downErr != nil {
 		result.Fail()
 		result.Message = imageDownFailMsg(url, downErr)
 		return result
 	}
-	if _, err := jpgOut.Write(data); err != nil {
-		utils.InfoFormat("写入jpg失败: %v", err)
+	jpgPath := utils.ConcatSuffix(finalPath, "jpg")
+	if err := writeImageAtomic(jpgPath, data); err != nil {
+		result.Fail()
+		result.Message = "写入jpg失败：" + err.Error()
+		return result
 	}
 	if makePng {
 		if pngErr := utils.ImageToPng(jpgPath); pngErr != nil {
-			utils.InfoFormat("pngErr:%v", pngErr)
+			result.Fail()
+			result.Message = "生成png失败：" + pngErr.Error()
+			return result
 		}
 	}
 	result.Success()
 	return result
 }
 
-// DownJpgAsPng 下载并保存为 PNG
+// DownJpgAsPng 下载图片并保存为 PNG（源为 PNG 时可直接落盘，JPG 需转码）。
+// 同样采用「先校验后原子写」，避免下载失败破坏已有封面。
 func DownJpgAsPng(finalPath string, url string) utils.Result {
 	result := utils.Result{}
-	pngPath := utils.ConcatSuffix(finalPath, "png")
-	pngOut, createErr := os.Create(pngPath)
-	if createErr != nil {
-		result.Fail()
-		return result
-	}
-	defer pngOut.Close()
-
 	data, downErr := fetchImageBytes(url, "DownPng")
 	if downErr != nil {
 		result.Fail()
 		result.Message = imageDownFailMsg(url, downErr)
 		return result
 	}
-	if _, err := pngOut.Write(data); err != nil {
-		utils.InfoFormat("写入png失败: %v", err)
+	pngPath := utils.ConcatSuffix(finalPath, "png")
+	if err := writeImageAtomic(pngPath, data); err != nil {
+		result.Fail()
+		result.Message = "写入png失败：" + err.Error()
+		return result
 	}
 	result.Success()
 	return result

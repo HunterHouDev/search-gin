@@ -1,10 +1,35 @@
 package service
 
 import (
+	"os"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 )
+
+// TestValidateImageBytes 校验图片魔数：错误页/JSON 不得被当作封面落盘
+func TestValidateImageBytes(t *testing.T) {
+	assert.NoError(t, validateImageBytes([]byte{0xff, 0xd8, 0xff, 0xe0, 0, 0x10, 'J', 'F', 'I', 'F'}))
+	assert.NoError(t, validateImageBytes([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0}))
+	assert.Error(t, validateImageBytes([]byte("<html>404 Not Found</html>")))
+	assert.Error(t, validateImageBytes([]byte(`{"error":"deadline exceeded"}`)))
+	assert.Error(t, validateImageBytes([]byte{0xff, 0xd8})) // 过短
+}
+
+// TestWriteImageAtomic 校验原子写：失败不留 0 字节目标，成功内容完整
+func TestWriteImageAtomic(t *testing.T) {
+	dir := t.TempDir()
+	dest := dir + "/cover.jpg"
+	assert.Error(t, writeImageAtomic(dest, []byte{}), "空内容应被拒绝")
+	_, statErr := os.Stat(dest)
+	assert.True(t, os.IsNotExist(statErr), "失败时不应留下目标文件")
+
+	data := []byte{0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4}
+	assert.NoError(t, writeImageAtomic(dest, data))
+	got, readErr := os.ReadFile(dest)
+	assert.NoError(t, readErr)
+	assert.Equal(t, data, got)
+}
 
 // TestIsDataImage 校验内联 base64 图片的识别
 func TestIsDataImage(t *testing.T) {

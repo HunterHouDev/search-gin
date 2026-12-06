@@ -68,15 +68,27 @@
               clearable />
             <q-input :class="isMobile ? '' : 'col-6'" label="JPG地址" autogrow outlined clearable
               :model-value="jpgDisplay" @update:model-value="onJpgInput"
-              @clear="systemProperty.fileEditAutoJpg = false" :dense="false">
+              @clear="systemProperty.fileEditAutoJpg = false" :dense="false"
+              @paste="onImagePaste($event, 'Jpg')">
               <template v-slot:append>
-                <q-icon name="style" size="md" class="cursor-pointer" @click="pasteFromClipboard('Jpg')" />
+                <q-icon name="content_paste" size="md" class="cursor-pointer" @click="pasteFromClipboard('Jpg')">
+                  <q-tooltip class="bg-white text-primary">粘贴剪贴板文本（地址 / base64）</q-tooltip>
+                </q-icon>
+                <q-icon name="image" size="md" class="cursor-pointer q-ml-sm" @click="pasteImageFromClipboard('Jpg')">
+                  <q-tooltip class="bg-white text-primary">使用剪贴板图片（截图 / 页面复制的图片）</q-tooltip>
+                </q-icon>
               </template>
             </q-input>
             <q-input :class="isMobile ? '' : 'col-6'" label="PNG地址" autogrow outlined clearable
-              :model-value="pngDisplay" @update:model-value="onPngInput" :dense="false">
+              :model-value="pngDisplay" @update:model-value="onPngInput" :dense="false"
+              @paste="onImagePaste($event, 'Png')">
               <template v-slot:append>
-                <q-icon name="style" size="md" class="cursor-pointer" @click="pasteFromClipboard('Png')" />
+                <q-icon name="content_paste" size="md" class="cursor-pointer" @click="pasteFromClipboard('Png')">
+                  <q-tooltip class="bg-white text-primary">粘贴剪贴板文本（地址 / base64）</q-tooltip>
+                </q-icon>
+                <q-icon name="image" size="md" class="cursor-pointer q-ml-sm" @click="pasteImageFromClipboard('Png')">
+                  <q-tooltip class="bg-white text-primary">使用剪贴板图片（截图 / 页面复制的图片）</q-tooltip>
+                </q-icon>
               </template>
             </q-input>
             <p style="color: grey">
@@ -326,6 +338,76 @@ const pasteFromClipboard = async (field) => {
   if (field === 'Title') {
     titleChange(text);
   }
+};
+
+// 剪贴板里的图片（截图 / 在网页上复制的图片）→ data URI → 现有 applyImageField。
+// navigator.clipboard.read() 需要 HTTPS/localhost 且用户已授权；失败时给出明确提示。
+const blobToDataUrl = (blob: Blob): Promise<string> =>
+  new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(reader.error || new Error('读取图片失败'));
+    reader.readAsDataURL(blob);
+  });
+
+const pasteImageFromClipboard = async (field: 'Jpg' | 'Png'): Promise<void> => {
+  try {
+    if (!navigator.clipboard?.read) {
+      $q.notify({
+        type: 'warning',
+        message: '当前浏览器不支持读取剪贴板图片，请在输入框内直接 Ctrl+V 粘贴',
+        position: 'bottom',
+      });
+      return;
+    }
+    const items = await navigator.clipboard.read();
+    for (const item of items) {
+      const type = item.types.find((t) => t.startsWith('image/'));
+      if (!type) continue;
+      const blob = await item.getType(type);
+      // 后端 data:image 解码上限 6MB，前端先拦截并给出提示
+      if (blob.size > 6 * 1024 * 1024) {
+        $q.notify({
+          type: 'warning',
+          message: '剪贴板图片超过 6MB，请压缩后再粘贴',
+          position: 'bottom',
+        });
+        return;
+      }
+      const dataUrl = await blobToDataUrl(blob);
+      applyImageField(field, dataUrl);
+      return;
+    }
+    $q.notify({
+      type: 'warning',
+      message: '剪贴板中没有图片，请先截图或复制一张图片',
+      position: 'bottom',
+    });
+  } catch (e) {
+    $q.notify({
+      type: 'negative',
+      message: `读取剪贴板图片失败：${e instanceof Error ? e.message : String(e)}`,
+      position: 'bottom',
+    });
+  }
+};
+
+// 直接在输入框内 Ctrl+V 粘贴截图时，paste 事件的 clipboardData 里带图片文件。
+const onImagePaste = (event: ClipboardEvent, field: 'Jpg' | 'Png'): void => {
+  const files = event.clipboardData?.files;
+  if (!files || files.length === 0) return;
+  const image = Array.from(files).find((f) => f.type.startsWith('image/'));
+  if (!image) return;
+  event.preventDefault();
+  if (image.size > 6 * 1024 * 1024) {
+    $q.notify({
+      type: 'warning',
+      message: '粘贴的图片超过 6MB，请压缩后再粘贴',
+      position: 'bottom',
+    });
+    return;
+  }
+  blobToDataUrl(image).then((dataUrl) => applyImageField(field, dataUrl));
 };
 
 const open = (item) => {

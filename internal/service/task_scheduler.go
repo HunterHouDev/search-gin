@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"search-gin/internal/model"
 	"search-gin/pkg/utils"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -170,40 +171,35 @@ func applyDownloadParallel(n int) {
 }
 
 // acquireDownloadSlot 占用一个下载槽位，无可用槽位时返回 false（不阻塞）
+//
+// 锁必须覆盖整个 channel 操作：若只锁住「取 channel 引用」，resize 可能插在
+// 取引用与发送之间——任务占用记在废弃的旧池、释放却从新池扣减，实际并发会超限。
 func acquireDownloadSlot(max int) bool {
 	if max <= 0 {
 		return true // 不限制
 	}
-	slots := currentDownloadSlots()
-	if slots == nil {
+	taskSlotsMu.Lock()
+	defer taskSlotsMu.Unlock()
+	if downloadSlots == nil {
 		return false
 	}
 	select {
-	case slots <- struct{}{}:
+	case downloadSlots <- struct{}{}:
 		return true
 	default:
 		return false // 槽位满
 	}
 }
 
-// currentDownloadSlots 取当前下载槽位信号量；未初始化时按需建一个
-func currentDownloadSlots() chan struct{} {
-	taskSlotsMu.Lock()
-	slots := downloadSlots
-	taskSlotsMu.Unlock()
-	return slots
-}
-
-// releaseDownloadSlot 释放一个下载槽位
+// releaseDownloadSlot 释放一个下载槽位（与 resize 互斥，保证归还到正确的池）
 func releaseDownloadSlot() {
 	taskSlotsMu.Lock()
-	slots := downloadSlots
-	taskSlotsMu.Unlock()
-	if slots == nil {
+	defer taskSlotsMu.Unlock()
+	if downloadSlots == nil {
 		return
 	}
 	select {
-	case <-slots:
+	case <-downloadSlots:
 	default:
 	}
 }
@@ -213,36 +209,28 @@ func acquireProcessSlot(max int) bool {
 	if max <= 0 {
 		return true // 不限制
 	}
-	slots := currentProcessSlots()
-	if slots == nil {
+	taskSlotsMu.Lock()
+	defer taskSlotsMu.Unlock()
+	if processSlots == nil {
 		return false
 	}
 	select {
-	case slots <- struct{}{}:
+	case processSlots <- struct{}{}:
 		return true
 	default:
 		return false // 槽位满
 	}
 }
 
-// currentProcessSlots 取当前处理槽位信号量；未初始化时按需建一个
-func currentProcessSlots() chan struct{} {
-	taskSlotsMu.Lock()
-	slots := processSlots
-	taskSlotsMu.Unlock()
-	return slots
-}
-
-// releaseProcessSlot 释放一个处理槽位
+// releaseProcessSlot 释放一个处理槽位（与 resize 互斥，保证归还到正确的池）
 func releaseProcessSlot() {
 	taskSlotsMu.Lock()
-	slots := processSlots
-	taskSlotsMu.Unlock()
-	if slots == nil {
+	defer taskSlotsMu.Unlock()
+	if processSlots == nil {
 		return
 	}
 	select {
-	case <-slots:
+	case <-processSlots:
 	default:
 	}
 }
@@ -283,34 +271,65 @@ func hlsPendingExecutingCount() (pending, executing int) {
 	return
 }
 
-// maybeAutoRetryHls 没有等待 / 执行中的分片下载任务时，自动重启最早失败的下载任务。
+// maybeAutoRetryHls 没有等待 / 执行中的分片下载任务时，自动重启所有「额度未用尽」的失败下载。
 //
-// 每次只补一个：哪怕有多个失败任务也先跑最早的，
-// 避免一次性占满下载并行槽位，也让重试顺序对用户可预期。
+// 按创建时间从早到晚逐个重启，顺序对用户可预期；某个任务额度用尽只跳过它自己，
+// 不再因为「最早那个没额度」而让其它失败任务永远得不到自动重跑。
+// 重启后任务变为 Pending，由随后同一轮 pollTasks 按下载槽位上限调度，不会一次性挤爆源站。
 func maybeAutoRetryHls() {
 	pending, executing := hlsPendingExecutingCount()
 	if pending > 0 || executing > 0 {
 		return
 	}
-	task, found := earliestFailedHlsTask()
-	if !found {
-		return
-	}
-	used := hlsAutoRetryCount(task.ID)
-	if used >= hlsAutoRetryMax {
-		return
-	}
+	for _, task := range failedHlsTasks() {
+		used := hlsAutoRetryCount(task.ID)
+		if used >= hlsAutoRetryMax {
+			continue
+		}
 
-	res := RestartHlsDownload(task.ID)
-	// 重启失败同样计入次数：播放列表丢失这类问题重试也不会成功
-	hlsAutoRetry.Store(task.ID, used+1)
-	next := used + 1
-	if res.IsSuccess() {
-		utils.InfoFormat("maybeAutoRetryHls: 空闲自动重跑失败任务 id=%s（第 %d/%d 次）", task.ID, next, hlsAutoRetryMax)
-		appendHlsLog(task.ID, fmt.Sprintf("空闲自动重跑：第 %d/%d 次", next, hlsAutoRetryMax))
-		return
+		res := RestartHlsDownload(task.ID)
+		// 重启失败同样计入次数：播放列表丢失这类问题重试也不会成功
+		next := used + 1
+		hlsAutoRetry.Store(task.ID, next)
+		if res.IsSuccess() {
+			utils.InfoFormat("maybeAutoRetryHls: 空闲自动重跑失败任务 id=%s（第 %d/%d 次）", task.ID, next, hlsAutoRetryMax)
+			appendHlsLog(task.ID, fmt.Sprintf("空闲自动重跑：第 %d/%d 次", next, hlsAutoRetryMax))
+		} else {
+			utils.InfoFormat("maybeAutoRetryHls: 自动重跑未成功 id=%s（第 %d/%d 次）: %s", task.ID, next, hlsAutoRetryMax, res.Message)
+		}
 	}
-	utils.InfoFormat("maybeAutoRetryHls: 自动重跑未成功 id=%s（第 %d/%d 次）: %s", task.ID, next, hlsAutoRetryMax, res.Message)
+}
+
+// failedHlsTasks 返回所有失败的分片下载任务，按创建时间从早到晚；
+// 顺带清理已不在任务列表里的重跑计数，避免长期运行后无限堆积。
+func failedHlsTasks() []model.TransferTaskModel {
+	TransferTaskMutex.RLock()
+	failed := make([]model.TransferTaskModel, 0)
+	alive := make(map[string]struct{}, len(TransferTask))
+	for id, t := range TransferTask {
+		alive[id] = struct{}{}
+		if !strings.EqualFold(t.Type, model.TaskTypeHls) || t.Status != model.StatusFailed {
+			continue
+		}
+		failed = append(failed, t)
+	}
+	TransferTaskMutex.RUnlock()
+	sort.Slice(failed, func(i, j int) bool {
+		if failed[i].CreateTime.Equal(failed[j].CreateTime) {
+			return failed[i].ID < failed[j].ID
+		}
+		return failed[i].CreateTime.Before(failed[j].CreateTime)
+	})
+
+	hlsAutoRetry.Range(func(key, _ any) bool {
+		if id, ok := key.(string); ok {
+			if _, ok := alive[id]; !ok {
+				hlsAutoRetry.Delete(id)
+			}
+		}
+		return true
+	})
+	return failed
 }
 
 // earliestFailedHlsTask 找出创建时间最早的分片下载失败任务；
@@ -446,8 +465,17 @@ func (s *searchService) pollTasks() {
 			canStart = !engineEmpty && acquireProcessSlot(processMax)
 
 		case strings.EqualFold(task.Type, model.TaskTypeTrans):
-			// 转码吃满 CPU，处理池内只允许 1 个在跑
-			canStart = !engineEmpty && transcodeCount.Load() == 0 && acquireProcessSlot(processMax)
+			// 转码吃满 CPU，处理池内只允许 1 个在跑。
+			// 必须在持锁循环内同步 CAS 抢占计数：原先只在 goroutine 里 Add(1)，
+			// 同一轮 poll 的多个转码任务都会读到 0 而一起放行。
+			// 先占处理槽再抢计数，抢不到就归还槽位，避免计数/槽位泄漏。
+			if !engineEmpty && acquireProcessSlot(processMax) {
+				if transcodeCount.CompareAndSwap(0, 1) {
+					canStart = true
+				} else {
+					releaseProcessSlot()
+				}
+			}
 		}
 
 		if !canStart {
@@ -475,7 +503,8 @@ func (s *searchService) pollTasks() {
 				defer releaseProcessSlot()
 			}
 			if isTranscode {
-				transcodeCount.Add(1)
+				// 计数已在 pollTasks 持锁循环内 CAS 抢占并 Add(1)，
+				// 这里只负责保证任务结束后归还（panic 也归还）。
 				defer transcodeCount.Add(-1)
 			}
 
