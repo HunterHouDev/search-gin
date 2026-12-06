@@ -20,7 +20,8 @@ import (
 
 // 远程搜索/操作用客户端
 // NOTE: 两个客户端均有显式超时（peerClient 5s, remoteClient 2s），不存在"无超时永久阻塞"问题。
-//       peerClient 超时已足够快：远程节点 5s 无响应即断开，避免 hang 死。
+//
+//	peerClient 超时已足够快：远程节点 5s 无响应即断开，避免 hang 死。
 var (
 	remoteClient = &http.Client{Timeout: remoteSearchTimeout}
 	peerClient   = &http.Client{Timeout: 5 * time.Second}
@@ -29,7 +30,7 @@ var (
 // ── HTTP 客户端（resty） ───────────────────────────────────────────
 
 var httpClient = resty.New().
-	SetTimeout(10 * time.Second).
+	SetTimeout(30 * time.Second).
 	SetRetryCount(3).
 	SetRetryWaitTime(1 * time.Second).
 	SetRetryMaxWaitTime(5 * time.Second).
@@ -76,8 +77,8 @@ func httpGet(url string) (*resty.Response, error) {
 
 // dataImageTag 图片 data URI 的前缀与 base64 分隔符
 const (
-	dataImagePrefix  = "data:image/"
-	dataImageBase64  = ";base64,"
+	dataImagePrefix = "data:image/"
+	dataImageBase64 = ";base64,"
 	// 解码后的上限：请求体统一按 10MB 截断，base64 有 4/3 膨胀，
 	// 故解码上限取 6MB（对应约 8MB 的 data URI），避免策略自相矛盾
 	dataImageMaxSize = 6 << 20
@@ -123,7 +124,7 @@ func fetchImageBytes(url string, brief string) ([]byte, error) {
 	}
 	start := time.Now()
 	resp, downErr := httpGet(url)
-	LogMem.Add("%s  time:%d  %s %d", brief, time.Since(start).Milliseconds(), url, downErr)
+	LogMem.Add("%s  time:%d  %s  err:%v", brief, time.Since(start).Milliseconds(), url, downErr)
 	if downErr != nil {
 		// 带上地址，便于从失败提示里直接看出是哪个源挂了
 		return nil, fmt.Errorf("%w: %s", downErr, url)

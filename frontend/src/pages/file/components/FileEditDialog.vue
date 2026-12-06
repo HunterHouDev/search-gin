@@ -97,6 +97,7 @@
           </div>
         </q-form>
         <div v-if="showBus" class="bus-panel">
+          <a :href="busUrl">{{ busUrl }}</a>
           <iframe ref="busIframe" :frameborder="0" :allowfullscreen="true" width="100%" height="100%"
             :src="busUrl"></iframe>
         </div>
