@@ -219,6 +219,29 @@ func TestScanDirs_MultipleDirs(t *testing.T) {
 	assert.Equal(t, 2, len(buckets))
 }
 
+func TestScanDirs_EmptyAndDuplicateDirs(t *testing.T) {
+	tmpDir := t.TempDir()
+	withFile := filepath.Join(tmpDir, "with-file")
+	emptyDir := filepath.Join(tmpDir, "empty")
+	os.Mkdir(withFile, 0755)
+	os.Mkdir(emptyDir, 0755)
+	os.WriteFile(filepath.Join(withFile, "video.mp4"), []byte("test"), 0644)
+
+	engine := NewSearchEngine()
+	settings := DefaultSettings()
+	events := DefaultEventBus()
+	scanQueue := NewScanQueue(engine, settings)
+	app := NewSearchService(engine, settings, events, scanQueue)
+
+	buckets := app.ScanDirs([]string{withFile, emptyDir, withFile}, []string{"mp4"})
+
+	assert.Equal(t, 1, len(buckets))
+	_, ok := buckets[withFile]
+	assert.True(t, ok)
+	_, ok = buckets[emptyDir]
+	assert.False(t, ok)
+}
+
 // ── Walks 测试 ──
 
 func TestWalks_ReturnsAllFiles(t *testing.T) {

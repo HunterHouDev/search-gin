@@ -227,8 +227,10 @@ func TestGetIndexHealthCheck_AllTypes(t *testing.T) {
 		expectRec  bool
 	}{
 		{"scanning_building", 0, 1, false, "building", "building", true},
-		{"bucket_mismatch_warning", 1, 1, false, "done", "warning", true},
-		{"bucket_mismatch_error", 1, 0, false, "done", "error", true},
+		{"fewer_buckets_during_scan", 1, 1, false, "done", "healthy", false},
+		{"fewer_buckets_idle", 1, 0, false, "done", "healthy", false},
+		{"more_buckets_warning", 3, 1, false, "done", "warning", true},
+		{"more_buckets_error", 3, 0, false, "done", "error", true},
 	}
 
 	for _, tt := range tests {
@@ -248,8 +250,10 @@ func TestGetIndexHealthCheck_AllTypes(t *testing.T) {
 			w := performGet(t, GetIndexHealthCheck)
 
 			var resp IndexHealth
-			json.Unmarshal(w.Body.Bytes(), &resp)
+			err := json.Unmarshal(w.Body.Bytes(), &resp)
+			require.NoError(t, err)
 			assert.Equal(t, tt.expectedSt, resp.Status)
+			assert.Equal(t, tt.expectRec, len(resp.Recommendations) > 0)
 		})
 	}
 }

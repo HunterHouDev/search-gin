@@ -72,15 +72,17 @@ func GetIndexHealthCheck(c *gin.Context) {
 	} else if health.BucketCount == 0 && health.IndexNumber > 0 {
 		health.Status = "warning"
 		recommendations = append(recommendations, "BucketCount 为 0，但扫描尚未完成，可能存在竞态条件")
-	} else if health.BucketCount != int32(health.ExpectedDirs) {
+	} else if health.BucketCount > int32(health.ExpectedDirs) {
+		// 少于配置目录数通常是空目录、无匹配文件或重复路径，属于正常情况；
+		// 多于配置目录数才可能是旧 bucket 未清理。
 		if health.IndexNumber > 0 {
 			health.Status = "warning"
 			recommendations = append(recommendations,
-				fmt.Sprintf("扫描正在进行中，BucketCount(%d) != Expected(%d)", health.BucketCount, health.ExpectedDirs))
+				fmt.Sprintf("扫描正在进行中，BucketCount(%d) > ExpectedDirs(%d)", health.BucketCount, health.ExpectedDirs))
 		} else {
 			health.Status = "error"
 			recommendations = append(recommendations,
-				fmt.Sprintf("扫描已完成，但 BucketCount(%d) != Expected(%d)，存在严重并发问题", health.BucketCount, health.ExpectedDirs))
+				fmt.Sprintf("BucketCount(%d) 超过配置的目录数(%d)，可能存在过期 bucket", health.BucketCount, health.ExpectedDirs))
 		}
 	} else if health.TotalCount == 0 && health.IndexNumber == 0 {
 		health.Status = "empty"

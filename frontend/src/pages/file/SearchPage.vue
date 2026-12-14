@@ -65,7 +65,7 @@
           box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
           transition: all 0.3s ease;
         " outlined glossy :debounce="1000" id="searchBtn" v-model="view.queryParam.Keyword" filled clearable
-          @clear="keywordChange" @update:model-value="keywordChange" class="search-input">
+          @clear="keywordChange" @update:model-value="keywordChange" @contextmenu.prevent="pasteKeywordAndSearch" class="search-input">
           <template v-slot:prepend>
             <q-icon name="ti-list" class="cursor-pointer">
               <q-popup-proxy>
@@ -1524,6 +1524,26 @@ const keywordChange = () => {
     }
   }
   fetchSearch();
+};
+
+/**
+ * 右键搜索框：读取剪切板文本填入关键词并立即搜索。
+ * 局域网 http 访问时浏览器会禁用剪贴板读取，失败时给出提示，避免右键无反应。
+ */
+const pasteKeywordAndSearch = async () => {
+  try {
+    const text = ((await navigator.clipboard.readText()) || '').trim();
+    if (!text) return;
+    view.queryParam.Keyword = text;
+    await fetchSearch();
+  } catch {
+    $q.notify({
+      type: 'warning',
+      message: '无法读取剪切板，请用 Ctrl+V 粘贴（局域网 http 访问下浏览器会禁用读取）',
+      position: 'top',
+      timeout: 2500,
+    });
+  }
 };
 
 const pullNextPage = async (n) => {

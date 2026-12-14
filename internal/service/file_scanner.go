@@ -51,12 +51,19 @@ func (s *searchService) ScanAll() int {
 	// 构建阶段：批量重建索引
 	s.engine.rebuildWithBuckets(buckets)
 
-	// 一致性检查：验证 bucket 数量和目录数量
+	// 一致性检查：期望值应为本次扫描实际生成的非空 bucket 数。
+	// 配置目录可能为空、没有匹配文件，或存在重复路径，不能直接作为期望值。
+	scannedBucketCount := int32(len(buckets))
 	bucketCount := s.engine.BucketCount()
 	indexNumber := IndexNumber.Load()
-	LogMem.Add("ScanAll 一致性检查: BucketCount=%d, IndexNumber=%d, Expected=%d", bucketCount, indexNumber, dirCount)
-	if bucketCount != int32(dirCount) {
-		LogMem.Add("警告: BucketCount(%d) != Expected(%d)，可能存在并发问题", bucketCount, dirCount)
+	skippedDirs := dirCount - len(buckets)
+	LogMem.Add("ScanAll 一致性检查: BucketCount=%d, IndexNumber=%d, ScannedBuckets=%d, SkippedDirs=%d",
+		bucketCount, indexNumber, scannedBucketCount, skippedDirs)
+	if bucketCount != scannedBucketCount {
+		LogMem.Add("警告: BucketCount(%d) != ScannedBuckets(%d)，索引构建可能不完整", bucketCount, scannedBucketCount)
+	}
+	if skippedDirs > 0 {
+		LogMem.Add("ScanAll: %d 个配置目录未生成有效 bucket（空目录、无匹配文件或路径重复）", skippedDirs)
 	}
 
 	SetLastScanTime(time.Now())
