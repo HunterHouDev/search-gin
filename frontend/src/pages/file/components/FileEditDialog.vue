@@ -5,27 +5,6 @@
         <q-btn color="red" flat icon="ti-shift-left" :size="isMobile ? 'sm' : 'md'" @click="prevOne">
           <q-tooltip class="bg-white text-primary">上一个</q-tooltip>
         </q-btn>
-        <span style="color: white; font-size: 18px" v-if="!isMobile">
-          <span style="color: orchid; cursor: pointer">
-            历史图鉴 ：
-            <q-popup-proxy>
-              <div style="
-                  padding: 10px;
-                  display: flex;
-                  flex-wrap: wrap;
-                  flex-direction: row;
-                  background-color: rgba(250, 250, 250, 1);
-                  border-radius: 40px;
-                " class="q-gutter-md" v-if="systemProperty.lastAuthores && systemProperty.lastAuthores.length > 0">
-                <q-btn color="orange" v-close-popup class="glossy" v-for="item in systemProperty.lastAuthores"
-                  :key="item" :label="item" @click="systemProperty.lastAuthor = item"></q-btn>
-              </div>
-            </q-popup-proxy>
-          </span>
-          <a style="color: green; border-bottom: 1px solid green; cursor: pointer;margin-right: 2rem;"
-            v-if="systemProperty.lastAuthor" @click="view.item.Author = systemProperty.lastAuthor">
-            {{ systemProperty.lastAuthor }}</a>
-        </span>
         <q-btn color="orange" align="evenly" style="width: 6rem;" outline label="改名" glossy @click="editItemSubmit()" />
         <q-btn style="margin-left: 10px;width: 6rem;" color="green" size="md" outline align="evenly" label="移动" glossy
           @click="editMoveout" />
@@ -62,8 +41,16 @@
               </template>
             </q-input>
 
-            <q-input outlined label="图鉴" autogrow v-model="view.item.Author" clearable :dense="false">
-            </q-input>
+            <q-select outlined label="图鉴" v-model="view.item.Author"
+              :options="systemProperty.lastAuthores" use-input fill-input hide-selected
+              new-value-mode="add-unique" input-debounce="0" clearable :dense="false"
+              ref="authorSelectRef" @focus="onAuthorFocus">
+              <template v-slot:no-option>
+                <q-item>
+                  <q-item-section class="text-grey">输入自定义图鉴名</q-item-section>
+                </q-item>
+              </template>
+            </q-select>
             <q-input outlined autogrow label="番号" v-model="view.item.Code" :dense="false" @change="makePreview"
               clearable />
             <q-input :class="isMobile ? '' : 'col-6'" label="JPG地址" autogrow outlined clearable
@@ -140,6 +127,13 @@ const view = reactive({
 
 const showBus = ref(false);
 const busUrl = ref('');
+
+// 图鉴可输入下拉框：聚焦即展开历史图鉴选项（lastAuthores）
+// QSelect 内部 focus 后的 click 会 toggle 弹层，故延后一拍展开，避免刚打开又被关掉
+const authorSelectRef = ref<{ showPopup: () => void } | null>(null);
+const onAuthorFocus = () => {
+  window.setTimeout(() => authorSelectRef.value?.showPopup(), 0);
+};
 
 // ── 内联 base64 图片（data:image/xxx;base64,...） ────────────────
 // 有些站点只提供内联 base64 图片，复制出来就是一整串 data URI（动辄上百 KB），
@@ -488,7 +482,8 @@ const editItemSubmit = async (MoveOut = false) => {
       1
     );
   }
-  if (systemProperty.lastAuthores.length >= 5) {
+  // 历史图鉴下拉最多保留 20 个（兼容已有超过 20 条的持久化数据）
+  while (systemProperty.lastAuthores.length >= 20) {
     systemProperty.lastAuthores.pop();
   }
   systemProperty.lastAuthores = [Author, ...systemProperty.lastAuthores];
