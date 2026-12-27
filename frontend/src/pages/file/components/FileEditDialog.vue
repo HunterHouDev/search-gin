@@ -41,16 +41,20 @@
               </template>
             </q-input>
 
-            <q-select outlined label="图鉴" v-model="view.item.Author"
-              :options="systemProperty.lastAuthores" use-input fill-input hide-selected
-              new-value-mode="add-unique" input-debounce="0" clearable :dense="false"
-              ref="authorSelectRef" @focus="onAuthorFocus">
-              <template v-slot:no-option>
-                <q-item>
-                  <q-item-section class="text-grey">输入自定义图鉴名</q-item-section>
-                </q-item>
-              </template>
-            </q-select>
+            <q-input outlined label="图鉴" autogrow v-model="view.item.Author" clearable :dense="false"
+              @focus="onAuthorFocus">
+              <q-popup-proxy ref="authorPopupRef" no-parent-event no-focus>
+                <q-list style="min-width: 200px; max-height: 320px" separator>
+                  <q-item v-for="author in systemProperty.lastAuthores" :key="author" clickable v-close-popup
+                    @click="view.item.Author = author">
+                    <q-item-section>{{ author }}</q-item-section>
+                  </q-item>
+                  <q-item v-if="!systemProperty.lastAuthores || systemProperty.lastAuthores.length === 0">
+                    <q-item-section class="text-grey">暂无历史图鉴</q-item-section>
+                  </q-item>
+                </q-list>
+              </q-popup-proxy>
+            </q-input>
             <q-input outlined autogrow label="番号" v-model="view.item.Code" :dense="false" @change="makePreview"
               clearable />
             <q-input :class="isMobile ? '' : 'col-6'" label="JPG地址" autogrow outlined clearable
@@ -128,11 +132,11 @@ const view = reactive({
 const showBus = ref(false);
 const busUrl = ref('');
 
-// 图鉴可输入下拉框：聚焦即展开历史图鉴选项（lastAuthores）
-// QSelect 内部 focus 后的 click 会 toggle 弹层，故延后一拍展开，避免刚打开又被关掉
-const authorSelectRef = ref<{ showPopup: () => void } | null>(null);
+// 图鉴输入框：保持原生可输入，聚焦时展开历史图鉴下拉（lastAuthores）
+// no-focus 避免弹层抢走输入焦点；延后一拍展开以避开 focus/click 竞态
+const authorPopupRef = ref<{ show: () => void } | null>(null);
 const onAuthorFocus = () => {
-  window.setTimeout(() => authorSelectRef.value?.showPopup(), 0);
+  window.setTimeout(() => authorPopupRef.value?.show(), 0);
 };
 
 // ── 内联 base64 图片（data:image/xxx;base64,...） ────────────────
