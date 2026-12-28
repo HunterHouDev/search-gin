@@ -1,5 +1,6 @@
 import { commonAxios } from '../../boot/axios';
 import { SettingInfo } from '../model/Setting';
+import type { ApiResult, UpgradeStatus } from 'src/types';
 
 export const GeMemeryLog = async () => {
   const res = await commonAxios().get('/api/logMemory');
@@ -103,6 +104,39 @@ export const AppShutDown = async () => {
 
 export const AppRestart = async () => {
   const res = await commonAxios().get('/api/restart');
+  return res && res.data;
+};
+
+export const GetAutoStart = async () => {
+  const res = await commonAxios().get('/api/autoStart');
+  return res && res.data;
+};
+
+export const SetAutoStart = async (enable: boolean) => {
+  const res = await commonAxios().post('/api/autoStart', { enable });
+  return res && res.data;
+};
+
+export type UpgradeTarget = 'frontend' | 'appQuasar' | 'appstart';
+
+export const UploadUpgrade = async (target: UpgradeTarget, file: File) => {
+  const form = new FormData();
+  form.append('target', target);
+  form.append('file', file);
+  const res = await commonAxios().post('/api/upgrade', form, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+    timeout: 120000,
+  });
+  return res && res.data;
+};
+
+export const GetUpgradeStatus = async (): Promise<ApiResult & { Data?: UpgradeStatus }> => {
+  const res = await commonAxios().get('/api/upgradeStatus');
+  return res && res.data;
+};
+
+export const RestoreUpgrade = async (): Promise<ApiResult> => {
+  const res = await commonAxios().post('/api/upgradeRestore');
   return res && res.data;
 };
 

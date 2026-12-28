@@ -7,6 +7,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
+
+	"search-gin/pkg/appstart"
 )
 
 //go:embed dist ffmpeg.exe ffplay.exe setting.example.json
@@ -26,6 +29,7 @@ func ExtractAll(dest string) error {
 }
 
 func ExtractDist(dest string) error {
+	targetRoot := appstart.FrontendDir(dest)
 	return fs.WalkDir(staticFiles, "dist", func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -33,17 +37,36 @@ func ExtractDist(dest string) error {
 		if path == "dist" {
 			return nil
 		}
-		relativePath := path[5:]
+		rel := strings.TrimPrefix(path, "dist/")
+		// 不嵌入上一版本备份
+		if rel == "last" || strings.HasPrefix(rel, "last/") {
+			if d.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		// 兼容两种嵌入布局：dist/current/... 或扁平 dist/<文件>
+		if rel == "current" {
+			return nil
+		}
+		if strings.HasPrefix(rel, "current/") {
+			rel = strings.TrimPrefix(rel, "current/")
+		}
+		if rel == "" {
+			return nil
+		}
+		target := filepath.Join(targetRoot, filepath.FromSlash(rel))
 		if d.IsDir() {
-			dirPath := filepath.Join(dest, "dist", relativePath)
-			return os.MkdirAll(dirPath, 0755)
+			return os.MkdirAll(target, 0755)
 		}
 		content, err := staticFiles.ReadFile(path)
 		if err != nil {
 			return err
 		}
-		filePath := filepath.Join(dest, "dist", relativePath)
-		return os.WriteFile(filePath, content, 0644)
+		if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
+			return err
+		}
+		return os.WriteFile(target, content, 0644)
 	})
 }
 
@@ -52,7 +75,10 @@ func ExtractFfmpeg(dest string) error {
 	if err != nil {
 		return err
 	}
-	filePath := filepath.Join(dest, "ffmpeg.exe")
+	filePath := appstart.FileName(dest, "ffmpeg.exe")
+	if err := os.MkdirAll(filepath.Dir(filePath), 0755); err != nil {
+		return err
+	}
 	return os.WriteFile(filePath, content, 0755)
 }
 
@@ -61,7 +87,10 @@ func ExtractFfplay(dest string) error {
 	if err != nil {
 		return err
 	}
-	filePath := filepath.Join(dest, "ffplay.exe")
+	filePath := appstart.FileName(dest, "ffplay.exe")
+	if err := os.MkdirAll(filepath.Dir(filePath), 0755); err != nil {
+		return err
+	}
 	return os.WriteFile(filePath, content, 0755)
 }
 

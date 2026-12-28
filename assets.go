@@ -4,7 +4,10 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 
+	"search-gin/internal/service"
+	"search-gin/pkg/appstart"
 	"search-gin/pkg/utils"
 
 	"github.com/gin-gonic/gin"
@@ -38,9 +41,9 @@ func extractAssets(workDir string) chan struct{} {
 			label string
 			fn    func(string) error
 		}{
-			{filepath.Join("dist", "index.html"), "前端静态文件", ExtractDist},
-			{"ffmpeg.exe", "ffmpeg.exe", ExtractFfmpeg},
-			{"ffplay.exe", "ffplay.exe", ExtractFfplay},
+			{filepath.Join(appstart.CurrentDirName, appstart.FrontendSubdir, "index.html"), "前端静态文件", ExtractDist},
+			{filepath.Join(appstart.CurrentDirName, "ffmpeg.exe"), "ffmpeg.exe", ExtractFfmpeg},
+			{filepath.Join(appstart.CurrentDirName, "ffplay.exe"), "ffplay.exe", ExtractFfplay},
 		} {
 			extractIfNotExist(a.path, a.label, a.fn)
 		}
@@ -49,11 +52,12 @@ func extractAssets(workDir string) chan struct{} {
 	return assetsExtracted
 }
 
-// loadStaticFiles 加载前端静态文件（延迟执行，等待解压完成）
+// loadStaticFiles 加载前端静态文件（延迟执行，等待解压完成）。
+// 所有静态资源每次请求按 service.FrontendCurrentDir() 解析，前端升级/版本恢复热切换后无需重启即可生效。
 func loadStaticFiles(app *gin.Engine, workDir string, extracted <-chan struct{}) {
 	<-extracted
 
-	indexHtml := filepath.Join(workDir, "dist", "index.html")
+	indexHtml := filepath.Join(service.FrontendCurrentDir(), "index.html")
 	if !utils.ExistsFiles(indexHtml) {
 		utils.InfoFormat("static not exists:%s", indexHtml)
 		return
@@ -61,13 +65,24 @@ func loadStaticFiles(app *gin.Engine, workDir string, extracted <-chan struct{})
 	utils.InfoFormat("static exists:%s", indexHtml)
 	app.LoadHTMLFiles(indexHtml)
 
-	staticFs := map[string]string{
-		"/css":    filepath.Join(workDir, "dist", "css"),
-		"/js":     filepath.Join(workDir, "dist", "js"),
-		"/assets": filepath.Join(workDir, "dist", "assets"),
+	for _, prefix := range []string{"/css", "/js", "/assets", "/icons"} {
+		p := prefix
+		app.GET(p+"/*filepath", func(c *gin.Context) {
+			rel := strings.TrimPrefix(c.Param("filepath"), "/")
+			if rel == "" || strings.Contains(rel, "..") {
+				c.Status(http.StatusNotFound)
+				return
+			}
+			full := filepath.Join(service.FrontendCurrentDir(), strings.TrimPrefix(p, "/"), filepath.FromSlash(rel))
+			c.File(full)
+		})
+		utils.InfoFormat("static exists:%s", prefix)
 	}
-	for k, v := range staticFs {
-		app.StaticFS(k, http.Dir(v))
-		utils.InfoFormat("static exists:%s", k)
+	// favicon/logo 每次从当前版本目录读取
+	for _, name := range []string{"favicon.ico", "logo.png"} {
+		n := name
+		app.GET("/"+n, func(c *gin.Context) {
+			c.File(filepath.Join(service.FrontendCurrentDir(), n))
+		})
 	}
 }

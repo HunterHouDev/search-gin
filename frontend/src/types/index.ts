@@ -48,6 +48,12 @@ export interface ApiResult {
   Data?: unknown
 }
 
+// ── 升级状态 ──────────────────────────────────────────────────────
+
+export interface UpgradeStatus {
+  canRestore: boolean
+}
+
 export interface PageResult<T = unknown> {
   TotalCnt: number
   TotalSize: string

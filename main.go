@@ -40,6 +40,8 @@ func main() {
 		workDir = "."
 	}
 	service.SetWorkDir(workDir)
+	// 读取 appstart 下发的 IPC 环境变量（关闭/重启协同、升级、开机启动路径）
+	service.InitAppStartClient()
 
 	// ── 2. 创建核心组件（显式依赖图） ──
 	engine := service.NewSearchEngine()

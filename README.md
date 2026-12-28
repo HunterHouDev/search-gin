@@ -47,15 +47,25 @@ cd frontend && yarn install && quasar dev
 
 ```bash
 # 方式一：Makefile（推荐）
-make build               # 全量构建 → qapp/appQuaser.exe
+make build               # 全量构建 → qapp/appstart.exe + qapp/current/appQuasar.exe
 
 # 方式二：Shell 脚本
-bash ball_build.sh       # 全量构建（前端 + Go embed）→ qapp/appQuaser.exe
-bash bfront_build.sh     # 仅构建前端 → qapp/dist/
+bash ball_build.sh       # 全量构建（前端 + Go embed）→ qapp/appstart.exe + qapp/current/
+bash bfront_build.sh     # 仅构建前端 → qapp/current/dist/
 bash bpc_build.sh        # Electron 桌面打包
 ```
 
-`make build` / `ball_build.sh` 流程：`yarn build` → 复制 `dist/spa/*` 到根 `dist/` → `go build -tags=prod -ldflags "-H=windowsgui -s -w"`
+`make build` / `ball_build.sh` 流程：`yarn build` → 复制 `dist/spa/*` 到根 `dist/`（嵌入源）和 `qapp/current/dist/` → `go build -tags=prod -ldflags "-H=windowsgui -s -w"` 产出业务进程 `qapp/current/appQuasar.exe`，再 `go build ./cmd/appstart` 产出启动器 `qapp/appstart.exe`。版本目录布局为 `current/`（当前整套版本：`appQuasar.exe`、`dist/` 前端、`ffmpeg.exe`/`ffplay.exe`）与 `last/`（上一整套版本备份）；`appstart.exe` 和 `setting.json`、日志、缓存等用户数据在 `qapp/` 根目录。
+
+### 双进程架构
+
+- `appstart.exe`：启动器，拉起并守护 `current/appQuasar.exe`（看门狗自动拉起意外退出的业务进程），承担关闭/重启协同、升级与整套版本恢复；Electron 启动时拉起 `appstart.exe`，退出时结束其进程树。
+- `appQuasar.exe`：业务进程，通过本机回环 HTTP + 启动令牌与 appstart 通信；主动关闭（`/api/close`）通知 appstart 一起退出，重启（`/api/restart`）由 appstart 重新拉起。
+- 系统设置 → 系统维护：支持「开机启动」（HKCU Run 键指向 `appstart.exe`）与「升级服务」，前端与后端可独立升级；升级前都会先把整套 `current` 复制到 `last`：
+  - **frontend**：上传前端 `dist` 打包的 `.zip`（内含 `index.html` 与 `assets/` 等；zip 根可直接是 dist 内容，也可包一层 `dist/` 或 `dist/spa/` 目录）。备份整套 `current` 到 `last` 后，把新前端热解压替换 `current/dist`，无需重启，刷新页面即生效。
+  - **appQuasar**：上传 `appQuasar.exe`，appstart 先备份整套 `current` 到 `last`，再替换 `current/appQuasar.exe` 并重启生效（不覆盖已独立升级的前端 `current/dist`）。
+  - **appstart**：上传 `appstart.exe`，由辅助进程等待旧启动器退出后替换并重新拉起（`appstart.exe` 不在 `current` 内，不改变版本目录）。
+  - **恢复上一版本**：`/api/upgradeStatus` 查询是否有可恢复备份，`/api/upgradeRestore` 由 appstart 停止业务进程后用 `last` 整套还原 `current`（前后端一并切换）并重启生效。
 
 ### Docker 部署
 
@@ -88,7 +98,7 @@ docker compose up -d
 ### 运行
 
 ```bash
-./qapp/appQuaser.exe
+./qapp/appstart.exe
 # 访问 http://localhost:10081
 # 登录：setting.json 中配置 users 数组（支持多用户 + 角色 + 权限）
 # 或兼容旧版 adminPassword 字段（用户名为空或 admin）
@@ -224,7 +234,8 @@ search-gin/
 │   ├── stream_auth.go   # StreamTokenAuth（AES-256-GCM 文件流 token 校验）
 │   └── recovery.go      # CustomRecovery（panic 恢复 → 500 JSON）
 ├── frontend/            # Vue 3 + Quasar 前端源码
-├── dist/                # 前端构建产物（被 embed 嵌入）
+├── dist/                # 前端构建产物（go:embed 嵌入源，运行时解压到 current/dist）
+├── qapp/                # 打包输出：appstart.exe + current/（整套版本）+ last/（上一版本）
 ├── setting.json         # 运行时配置（Dirs / adminPassword / users / roles / 多节点等）
 ├── Makefile             # 构建辅助（make dev / make build / make test / make lint）
 ├── Dockerfile           # Docker 三段式构建（node → golang → alpine）

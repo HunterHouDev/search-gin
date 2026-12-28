@@ -20,7 +20,8 @@ export const init = () => {
 };
 
 export const killSearchSystem = () => {
-  const processName = 'appQuaser';
+  // 结束启动器进程树（/T 会连带结束其拉起的 appQuasar.exe 业务进程）
+  const processName = 'appstart';
   const killCommand = process.platform === 'win32' ? 'taskkill' : 'pkill';
   exec(
     `${killCommand} /F /IM ${processName}.exe /T`,

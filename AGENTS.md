@@ -29,14 +29,16 @@
 
 ⚠️ `/` 路径须精确匹配（`path == "/"`），不能用前缀匹配，否则所有 `/api/*` 会被错误跳过。
 
-## 前端构建 / 嵌入
+## 前端构建 / 嵌入 / 整套版本目录
 
 ```
 cd frontend && yarn build && cp -R dist/spa/* ../dist/ && go build -tags=prod
 ```
 
-- 开发模式 `go run .` 从磁盘读 `./dist/`
-- 生产二进制启动时解压嵌入资源到工作目录
+- 根目录 `dist/` 仅作为 `go:embed` 的前端嵌入源（扁平放置 `index.html`、`assets/` 等）
+- 运行时整套版本目录：`<workDir>/current`（`appQuasar.exe`、`dist/` 前端、`ffmpeg.exe`/`ffplay.exe`）与 `<workDir>/last`（上一整套版本备份）；`appstart.exe` 在 `<workDir>` 根目录，`setting.json`/日志/缓存等用户数据也留在根目录不随版本回滚
+- 开发模式 `go run .` 读取前端时按顺序回退兼容 `./current/dist`、`./dist/current`、`./dist`
+- 生产二进制启动时把嵌入资源解压到 `current/dist`、`current/ffmpeg.exe`、`current/ffplay.exe`；`appstart.exe` 启动时调用 `appstart.MigrateLegacyLayout` 把旧版平铺 `qapp`（根 exe、`dist/` 前端、`dist/last`）迁移到 `current`/`last`
 
 ## 认证
 
@@ -104,7 +106,18 @@ go test ./...                            # Go 测试
 cd frontend && yarn lint && yarn format  # 前端 lint + format
 ```
 
-构建脚本：`ball_build.sh`（全量→`qapp/appQuaser.exe`）、`bfront_build.sh`（仅前端→`qapp/dist/`）、`bpc_build.sh`（Electron 打包）。
+构建脚本：`ball_build.sh`（全量→`qapp/appstart.exe` + `qapp/current/{appQuasar.exe,dist,ffmpeg,ffplay}`）、`bfront_build.sh`（仅前端→`qapp/current/dist/`）、`bpc_build.sh`（Electron 打包）。
+
+### 双进程架构（appstart + appQuasar）
+
+- `cmd/appstart/`：`appstart.exe` 启动器，拉起并守护 `<root>/current/appQuasar.exe`（看门狗），负责关闭/重启协同、版本目录迁移/升级/恢复；`pkg/appstart/protocol.go` 定义回环 HTTP + 令牌的 IPC 协议（环境变量 `SEARCHGIN_START_ADDR`/`SEARCHGIN_START_TOKEN`/`SEARCHGIN_START_EXE`）；`pkg/appstart/layout.go` 定义整套版本目录（`CurrentDir`/`LastDir`/`FrontendDir`/`HasPreviousVersion`/`MigrateLegacyLayout`/`BackupCurrent`/`RestoreLast`/`SwapDir`）。
+- 业务进程 `main.go` 启动时 `service.InitAppStartClient()`；`/api/close` 通知 appstart 一起退出，`/api/restart` 通知 appstart 重新拉起（非托管时保持自重启）。
+- 开机启动 `internal/service/autostart_windows.go`（HKCU Run 键 `SearchGin` 指向 appstart.exe）；升级上传 `internal/handler/system_maintenance_controller.go` 的 `/api/upgrade` 按 `target` 分流：
+  - `frontend`：`internal/service/frontend_upgrade.go` 热解压 zip 到 `current/dist`，升级前 `appstart.BackupCurrent` 把整套 `current` 复制到 `last`，无需重启；`Index` 每次从磁盘读 `current/dist/index.html`，`assets.go` 静态路由每次按 `service.FrontendCurrentDir()` 解析。
+  - `appQuasar`：转发 appstart，先备份整套 `current` 到 `last`，再替换 `current/appQuasar.exe` 并重启。
+  - `appstart`：自升级辅助进程等待旧启动器退出后替换 `appstart.exe` 并拉起（不改变 `current`/`last`）。
+  - `GET /api/upgradeStatus` 返回 `{"canRestore":…}`（`last` 同时含 `appQuasar.exe` 与 `dist/index.html`）；`POST /api/upgradeRestore`（Admin）由 appstart 停止业务进程 → `RestoreLast` 把 `last` 整套还原到 `current` → 重启业务进程（非托管模式原地恢复）。
+- Electron `src-electron/windows/tools.ts` 启动 `appstart.exe`，`electron-main.ts` 退出时 `taskkill /F /IM appstart.exe /T`。
 
 ### 测试
 

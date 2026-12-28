@@ -8,6 +8,7 @@
       <q-tab name="network" label="网络配置" />
       <q-tab name="dict" label="数据管理" />
       <q-tab name="permission" label="用户管理" />
+      <q-tab name="maintenance" label="系统维护" />
     </q-tabs>
 
     <div class="setting-layout">
@@ -481,6 +482,72 @@
           </q-card>
         </q-dialog>
 
+        <!-- ========== 系统维护 ========== -->
+        <template v-if="mainTab === 'maintenance'">
+          <section id="section-autostart" class="setting-section">
+            <h3 class="section-title">开机启动</h3>
+
+            <div class="setting-item">
+              <div class="item-info">
+                <div class="item-label">开机自动启动</div>
+                <div class="item-hint">开启后添加到当前用户开机启动项，关闭则移除（指向 appstart.exe）</div>
+              </div>
+              <div class="item-control">
+                <q-toggle v-model="view.autoStartEnabled" color="primary" @update:model-value="onAutoStartToggle" />
+              </div>
+            </div>
+          </section>
+
+          <section id="section-upgrade" class="setting-section">
+            <h3 class="section-title">升级服务</h3>
+
+            <div class="setting-item">
+              <div class="item-info">
+                <div class="item-label">升级目标</div>
+                <div class="item-hint">前端与后端可独立升级：frontend（前端静态资源 zip，热更新无需重启）、appQuasar（业务程序 exe）、appstart（启动器 exe）</div>
+              </div>
+              <div class="item-control">
+                <q-select v-model="view.upgradeTarget" :options="upgradeTargetOptions" emit-value map-options dense outlined
+                  style="min-width: 220px" />
+              </div>
+            </div>
+
+            <div class="setting-item">
+              <div class="item-info">
+                <div class="item-label">上传升级包</div>
+                <div class="item-hint">{{ upgradeFileHint }}</div>
+              </div>
+              <div class="item-control">
+                <q-file v-model="view.upgradeFile" dense outlined :accept="view.upgradeTarget === 'frontend' ? '.zip' : '.exe'"
+                  clearable :label="view.upgradeTarget === 'frontend' ? '选择 .zip 前端包' : '选择 .exe 文件'"
+                  style="min-width: 260px">
+                  <template v-slot:prepend>
+                    <q-icon name="attach_file" />
+                  </template>
+                </q-file>
+              </div>
+            </div>
+
+            <div class="setting-item">
+              <div class="item-control">
+                <q-btn color="primary" glossy label="开始升级" :loading="view.upgrading"
+                  :disable="!view.upgradeFile" @click="submitUpgrade" />
+              </div>
+            </div>
+
+            <div class="setting-item">
+              <div class="item-info">
+                <div class="item-label">恢复上一版本</div>
+                <div class="item-hint">{{ view.upgradeCanRestore ? '将上一整套版本（last）恢复到当前版本（current），前后端一并切换，系统将重启生效' : '暂无上一版本备份（升级时会把当前整套 current 复制到 last）' }}</div>
+              </div>
+              <div class="item-control">
+                <q-btn color="warning" glossy label="恢复上一版本" :loading="view.restoring"
+                  :disable="!view.upgradeCanRestore || view.restoring" @click="restorePrevious" />
+              </div>
+            </div>
+          </section>
+        </template>
+
         <!-- 底部提交按钮 -->
         <div class="submit-bar">
           <q-btn :color="systemProperty.theme === 'star' ? 'black' : 'primary'" glossy rounded align="evenly"
@@ -511,7 +578,13 @@ import {
   GetRoles,
   AddUser,
   DeleteUser,
+  GetAutoStart,
+  SetAutoStart,
+  UploadUpgrade,
+  GetUpgradeStatus,
+  RestoreUpgrade,
 } from '../../components/api/settingAPI';
+import type { UpgradeTarget } from '../../components/api/settingAPI';
 import { TagSizeMap } from '../../components/api/homeAPI';
 import MutiSelector from '../../components/MutiSelector.vue';
 import MutiInput from '../../components/MutiInput.vue';
@@ -533,6 +606,8 @@ const expandedGroups: Record<string, boolean> = reactive({
   roles: true,
   system: true,
   network: true,
+  autostart: true,
+  upgrade: true,
 });
 
 // 搜索设置的导航
@@ -586,12 +661,27 @@ const permissionNavGroups = [
   },
 ];
 
+// 系统维护的导航
+const maintenanceNavGroups = [
+  {
+    name: 'autostart',
+    label: '开机启动',
+    items: [{ id: 'section-autostart', label: '开机启动' }],
+  },
+  {
+    name: 'upgrade',
+    label: '升级服务',
+    items: [{ id: 'section-upgrade', label: '升级服务' }],
+  },
+];
+
 const currentNavGroups = computed(() => {
   switch (mainTab.value) {
     case 'search': return searchNavGroups;
     case 'dict': return dictNavGroups;
     case 'network': return networkNavGroups;
     case 'permission': return permissionNavGroups;
+    case 'maintenance': return maintenanceNavGroups;
     default: return searchNavGroups;
   }
 });
@@ -947,8 +1037,100 @@ const view = reactive({
     DiscoveryPeers: [] as string[],
   },
   ipAddr: '',
+  autoStartEnabled: false,
+  upgradeTarget: 'frontend' as UpgradeTarget,
+  upgradeFile: null as File | null,
+  upgrading: false,
+  upgradeCanRestore: false,
+  restoring: false,
 });
 const systemProperty = useSystemProperty();
+
+const upgradeTargetOptions: { label: string; value: UpgradeTarget }[] = [
+  { label: '前端静态资源（zip，热更新）', value: 'frontend' },
+  { label: '后端业务程序 appQuasar（exe）', value: 'appQuasar' },
+  { label: '启动器 appstart（exe）', value: 'appstart' },
+];
+const upgradeFileHint = computed(() =>
+  view.upgradeTarget === 'frontend'
+    ? '上传前端 dist 打包的 .zip（内含 index.html）：升级前先把整套 current 复制到 last，再把新前端解压到 current/dist，刷新页面即可生效'
+    : '选择对应目标的 .exe 文件上传：appQuasar 升级会先备份整套 current 到 last 再替换 appQuasar.exe 并重启，appstart 自升级后会重启启动器'
+);
+// 切换升级目标时清空已选文件，避免误传 .exe 到前端或 .zip 到后端
+watch(() => view.upgradeTarget, () => {
+  view.upgradeFile = null;
+});
+
+const fetchAutoStart = async () => {
+  try {
+    const res = await GetAutoStart();
+    if (res && res.Code === 200) {
+      view.autoStartEnabled = !!res.Data?.enabled;
+    }
+  } catch {
+    // 查询失败保持默认关闭状态
+  }
+};
+
+const onAutoStartToggle = async (val: boolean) => {
+  try {
+    const res = await SetAutoStart(val);
+    if (res && res.Code === 200) {
+      $q.notify({ type: 'positive', message: val ? '已添加开机启动' : '已移除开机启动' });
+    } else {
+      view.autoStartEnabled = !val;
+      $q.notify({ type: 'negative', message: res?.Message || '设置开机启动失败' });
+    }
+  } catch {
+    view.autoStartEnabled = !val;
+  }
+};
+
+const submitUpgrade = async () => {
+  if (!view.upgradeFile) return;
+  view.upgrading = true;
+  try {
+    const res = await UploadUpgrade(view.upgradeTarget, view.upgradeFile);
+    if (res && res.Code === 200) {
+      $q.notify({ type: 'positive', message: res.Message || '升级成功' });
+      view.upgradeFile = null;
+      fetchUpgradeStatus();
+    } else {
+      $q.notify({ type: 'negative', message: res?.Message || '升级失败' });
+    }
+  } catch {
+    // 拦截器已统一提示
+  } finally {
+    view.upgrading = false;
+  }
+};
+
+const fetchUpgradeStatus = async () => {
+  try {
+    const res = await GetUpgradeStatus();
+    if (res && res.Code === 200) {
+      view.upgradeCanRestore = !!res.Data?.canRestore;
+    }
+  } catch {
+    // 查询失败保持默认不可恢复
+  }
+};
+
+const restorePrevious = async () => {
+  view.restoring = true;
+  try {
+    const res = await RestoreUpgrade();
+    if (res && res.Code === 200) {
+      $q.notify({ type: 'positive', message: res.Message || '已恢复上一版本' });
+    } else {
+      $q.notify({ type: 'negative', message: res?.Message || '恢复失败' });
+    }
+  } catch {
+    // 拦截器已统一提示
+  } finally {
+    view.restoring = false;
+  }
+};
 
 // 硬件加速模式下拉选项（来自后端扫描的可用方案）
 const hwAccelModeOptions = computed(() => {
@@ -1037,6 +1219,8 @@ const queryIpAddr = async () => {
 onMounted(() => {
   document.title = '设置';
   fetchSearch();
+  fetchAutoStart();
+  fetchUpgradeStatus();
   queryIpAddr();
   fetchUsers();
   fetchAllPerms();

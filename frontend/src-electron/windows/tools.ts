@@ -16,7 +16,8 @@ export const initSearchSystem = () => {
     mkdirSync(dirpath, { recursive: true });
   }
 
-  const SearchSystemsExe = 'appQuaser.exe';
+  // 启动器 appstart.exe 负责拉起并守护 appQuasar.exe 业务进程
+  const SearchSystemsExe = 'appstart.exe';
 
   const execPath = path.resolve(dirpath, SearchSystemsExe);
 

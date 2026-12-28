@@ -18,7 +18,8 @@
 **/dist/
 __debug_bin.exe
 search-gin.exe
-qapp/appQuaser.exe
+qapp/appQuasar.exe
+qapp/appstart.exe
 
 # Keep ffmpeg/ffplay (committed for embed)
 *.exe

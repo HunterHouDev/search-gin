@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"search-gin/internal/model"
 	"search-gin/internal/sse"
+	"search-gin/pkg/appstart"
 	"search-gin/pkg/utils"
 	"strings"
 	"time"
@@ -215,14 +216,34 @@ func CutImage(path string, typeImage string, start string) utils.Result {
 	return res
 }
 
-// ffmpegBinPath 获取 ffmpeg 二进制路径
+// ffmpegBinPath 获取 ffmpeg 二进制路径：优先版本目录 current/ffmpeg，兼容旧版根目录与 PATH
 func ffmpegBinPath() string {
 	name := "ffmpeg"
 	if runtime.GOOS == "windows" {
 		name = "ffmpeg.exe"
 	}
-	if GetWorkDir() != "" {
-		return filepath.Join(GetWorkDir(), name)
+	return toolBinPath(name)
+}
+
+// FfplayBinPath 获取 ffplay 二进制路径：优先版本目录 current/ffplay，兼容旧版根目录与 PATH
+func FfplayBinPath() string {
+	name := "ffplay"
+	if runtime.GOOS == "windows" {
+		name = "ffplay.exe"
+	}
+	return toolBinPath(name)
+}
+
+func toolBinPath(name string) string {
+	if workDir := GetWorkDir(); workDir != "" {
+		for _, cand := range []string{
+			appstart.FileName(workDir, name),
+			filepath.Join(workDir, name),
+		} {
+			if utils.ExistsFiles(cand) {
+				return cand
+			}
+		}
 	}
 	return name
 }

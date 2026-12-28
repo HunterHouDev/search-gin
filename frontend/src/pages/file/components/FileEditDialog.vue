@@ -41,6 +41,8 @@
               </template>
             </q-input>
 
+            <q-input outlined autogrow label="番号" v-model="view.item.Code" :dense="false" @change="makePreview"
+              clearable />
             <q-input outlined label="图鉴" autogrow v-model="view.item.Author" clearable :dense="false"
               @focus="onAuthorFocus">
               <q-popup-proxy ref="authorPopupRef" no-parent-event no-focus>
@@ -55,8 +57,6 @@
                 </q-list>
               </q-popup-proxy>
             </q-input>
-            <q-input outlined autogrow label="番号" v-model="view.item.Code" :dense="false" @change="makePreview"
-              clearable />
             <q-input :class="isMobile ? '' : 'col-6'" label="JPG地址" autogrow outlined clearable
               :model-value="jpgDisplay" @update:model-value="onJpgInput"
               @clear="systemProperty.fileEditAutoJpg = false" :dense="false"

@@ -6,7 +6,8 @@
 
 APP_NAME   := search-gin
 OUT_DIR    := qapp
-OUT_BIN    := $(OUT_DIR)/appQuaser.exe
+OUT_BIN    := $(OUT_DIR)/current/appQuasar.exe
+START_BIN  := $(OUT_DIR)/appstart.exe
 LDFLAGS    := -ldflags "-H=windowsgui -s -w"
 
 help: ## 显示帮助
@@ -20,17 +21,22 @@ dev: ## 开发模式运行后端（热重载需 air）
 frontend-dev: ## 启动前端开发服务器（端口 9000，代理 API → :10081）
 	cd frontend && quasar dev
 
-build: ## 生产构建：前端 → Go embed → 单二进制
+build: ## 生产构建：前端 → Go embed → appstart + current/appQuasar
 	@echo "==> Building frontend..."
 	cd frontend && yarn build
 	@echo "==> Copying frontend assets..."
+	rm -rf dist && mkdir -p dist $(OUT_DIR)/current/dist
 	cp -r frontend/dist/spa/* dist/
+	cp -r frontend/dist/spa/* $(OUT_DIR)/current/dist/
 	@echo "==> Building Go binary (prod)..."
 	go build -tags=prod $(LDFLAGS) -o $(OUT_BIN) .
-	@echo "==> Done: $(OUT_BIN)"
+	@echo "==> Building launcher (appstart)..."
+	go build $(LDFLAGS) -o $(START_BIN) ./cmd/appstart
+	@echo "==> Done: $(START_BIN) + $(OUT_BIN)"
 
 build-quick: ## 仅构建 Go（不重建前端）
 	go build -tags=prod $(LDFLAGS) -o $(OUT_BIN) .
+	go build $(LDFLAGS) -o $(START_BIN) ./cmd/appstart
 
 test: ## 运行全部测试
 	go test ./... -v -count=1 -timeout=120s
@@ -53,7 +59,7 @@ frontend-tsc: ## TypeScript 类型检查
 
 clean: ## 清理构建产物
 	rm -rf dist/*
-	rm -f $(OUT_BIN)
+	rm -f $(OUT_BIN) $(START_BIN)
 	go clean -cache
 	@echo "==> Cleaned"
 

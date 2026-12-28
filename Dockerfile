@@ -23,7 +23,8 @@ RUN go mod download
 # Copy all source
 COPY . .
 
-# Copy frontend dist from Stage 1
+# Copy frontend dist from Stage 1（嵌入源 dist/，运行时解压到 current/dist）
+RUN mkdir -p ./dist
 COPY --from=frontend /build/frontend/dist/spa ./dist/
 
 # Build (Linux prod binary)

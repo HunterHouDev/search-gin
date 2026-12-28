@@ -62,6 +62,10 @@ func buildShutdownRoutes(router *gin.Engine, sigChan chan os.Signal) {
 			return
 		}
 		c.String(200, "即将关闭服务器")
+		c.Writer.Flush()
+		// 主动关闭时通知 appstart 一起退出，避免看门狗又把业务进程拉起。
+		// 与 SIGTERM 并行：业务进程优雅落盘后退出，appstart 等待其自然结束而非强杀。
+		go service.NotifyAppStartClose()
 		sigChan <- syscall.SIGTERM
 	})
 	router.GET("api/restart", func(c *gin.Context) {
@@ -74,6 +78,12 @@ func buildShutdownRoutes(router *gin.Engine, sigChan chan os.Signal) {
 		go func() {
 			defer utils.RecoverPanic()
 			time.Sleep(200 * time.Millisecond)
+			// 由 appstart 托管时通知其重新拉起；否则保持原有的自重启逻辑（开发模式）
+			if service.IsManagedByAppStart() {
+				service.NotifyAppStartRestart()
+				sigChan <- syscall.SIGTERM
+				return
+			}
 			sigChan <- syscall.SIGTERM
 			time.Sleep(2 * time.Second)
 			exe, err := os.Executable()
@@ -175,6 +185,13 @@ func BuildAPIRouter(sigChan chan os.Signal) *gin.Engine {
 	router.POST("/api/shutdownSchedule", handler.PostShutdownSchedule)
 	router.POST("/api/shutdownCancel", handler.PostShutdownCancel)
 	router.GET("/api/shutdownStatus", handler.GetShutdownStatus)
+
+	// 开机启动与升级服务
+	router.GET("/api/autoStart", handler.GetAutoStart)
+	router.POST("/api/autoStart", handler.PostAutoStart)
+	router.POST("/api/upgrade", handler.PostUpgrade)
+	router.GET("/api/upgradeStatus", handler.GetUpgradeStatus)
+	router.POST("/api/upgradeRestore", handler.PostUpgradeRestore)
 
 	router.GET("/api/users", handler.GetUsers)
 	router.POST("/api/user/add", handler.AddUser)

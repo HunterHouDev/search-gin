@@ -3,7 +3,6 @@ package handler
 import (
 	"net/http"
 	"os/exec"
-	"path/filepath"
 	"search-gin/internal/model"
 	"search-gin/internal/service"
 	"search-gin/pkg/utils"
@@ -47,10 +46,7 @@ func GetPlay(c *gin.Context) {
 				params = append(params, "-volume", setting.SystemPlayerVolumn)
 			}
 
-			ffplayPath := "./ffplay.exe"
-			if service.GetWorkDir() != "" {
-				ffplayPath = filepath.Join(service.GetWorkDir(), "ffplay.exe")
-			}
+			ffplayPath := service.FfplayBinPath()
 
 			params = append(params, sanitizePath)
 			cmd := exec.Command(ffplayPath, params...)

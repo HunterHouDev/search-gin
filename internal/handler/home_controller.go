@@ -53,6 +53,13 @@ func Index(c *gin.Context) {
 
 	// 入口页不缓存：它是资源指纹的唯一入口，缓存住会在重新部署后继续引用已删除的文件
 	c.Header("Cache-Control", "no-cache, no-store, must-revalidate")
+	// 每次从磁盘读取 index.html：前端升级/版本恢复热替换 current/dist 后，
+	// gin.LoadHTMLFiles 缓存的模板仍是旧版，直接读盘可让新入口页与新的资源指纹即时生效。
+	indexHtml := filepath.Join(service.FrontendCurrentDir(), "index.html")
+	if content, err := os.ReadFile(indexHtml); err == nil && len(content) > 0 {
+		c.Data(http.StatusOK, "text/html; charset=utf-8", content)
+		return
+	}
 	c.HTML(http.StatusOK, "index.html", gin.H{"title": "首页"})
 }
 
