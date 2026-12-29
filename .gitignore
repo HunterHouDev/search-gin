@@ -4,6 +4,7 @@
 *.swp
 *.swo
 *~
+.DS_Store
 
 # ============== AI Assistant artifacts ==============
 .claude/
@@ -35,6 +36,7 @@ setting.json
 **/gin.log
 search_cache.gob
 *.gob
+torrent_data/
 
 # ============== Legacy / migrated ==============
 electron_quasar/
